@@ -1,6 +1,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/time.h>
 #include <sys/socket.h>
 #include <sys/types.h>
 #include <netinet/in.h>
@@ -24,15 +25,22 @@ typedef struct icmp_header {
 unsigned short checksum(void* addr, int count);
 
 int main() {
+    struct timeval st_time, end_time;
+    long long start_us, end_us;
+    double elapsed_ms;
+
     int socket_fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
     if (socket_fd <= 0) {
         perror("Ошибка создания сокета");
     }
 
+    char ipaddr[40];
+    scanf("%s", ipaddr);
+
     struct sockaddr_in server;
     server.sin_family = AF_INET;
     server.sin_port = htons(PING_PORT);
-    if (inet_pton(AF_INET, IP_ADDRESS, &(server.sin_addr.s_addr)) <= 0) {
+    if (inet_pton(AF_INET, ipaddr, &(server.sin_addr.s_addr)) <= 0) {
         perror("Что-то не так с IP адресом.");
         printf("Код ошибки: %d", errno);
     }
@@ -56,6 +64,8 @@ int main() {
 
     icmp->checksum = checksum(packet, packet_size);
 
+    printf("\nPING %s\n", ipaddr);
+    gettimeofday(&st_time, NULL);
     sendto(socket_fd, packet, packet_size, 0, (struct sockaddr*)&server, sizeof(server));
 
     while(1) {
@@ -68,14 +78,36 @@ int main() {
             perror("Ответ не был получен.");
         }
 
+        gettimeofday(&end_time, NULL);
+
+        start_us = st_time.tv_sec * 1000000 + st_time.tv_usec;
+        end_us = end_time.tv_sec * 1000000 + end_time.tv_usec;
+
+        elapsed_ms = (double)(end_us - start_us) / 1000;
+
         ICMP_HEADER* reply_icmp = (ICMP_HEADER*)(buffer + 20);
 
-        if (reply_icmp->type == 0 && ntohs(reply_icmp->id) == 1234) {
-            char* answer = buffer + 28;
-            printf("%s\n", answer);
+        char* reply_paddr = inet_ntoa(reply_addr.sin_addr);
 
-            break;
+        switch(reply_icmp->type) {
+            case ICMP_ECHOREPLY: {
+                char* answer = buffer + 28;
+                printf("echo=%s | %d bytes from %s : icmp_seq=%d responce_time=%f ms\n", answer,(int)bytes, reply_paddr, ntohs(reply_icmp->sequence),elapsed_ms);
+                break;
+            }
+            case ICMP_DEST_UNREACH:
+                switch(reply_icmp->code) {
+                    case ICMP_NET_UNREACH:
+                        printf("%d bytes from %s : Destination Network Unreachable\n", (int)bytes, reply_paddr);
+                        break;
+                    case ICMP_HOST_UNREACH:
+                        printf("%d bytes from %s : Destination Host Unreachable\n", (int)bytes, reply_paddr);
+                        break;
+                    default:
+                        printf("%d bytes from %s : Destination Unreachable\n", (int)bytes, reply_paddr);
+                }
         }
+        break;
 
     }
 
