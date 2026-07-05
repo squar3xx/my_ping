@@ -1,4 +1,3 @@
-#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/time.h>
@@ -9,10 +8,6 @@
 #include <netinet/ip_icmp.h>
 #include <unistd.h>
 #include <stdlib.h>
-#include <errno.h>
-
-#define PING_PORT 5813
-#define IP_ADDRESS "8.8.8.8"
 
 typedef struct icmp_header {
     uint8_t type;
@@ -25,29 +20,48 @@ typedef struct icmp_header {
 unsigned short checksum(void* addr, int count);
 
 int main() {
+    struct sockaddr_in *addr = NULL;
+    struct sockaddr_in6 *addr6 = NULL;
+
     struct timeval st_time, end_time;
     long long start_us, end_us;
     double elapsed_ms;
 
-    int socket_fd = socket(AF_INET, SOCK_RAW, IPPROTO_ICMP);
-    if (socket_fd <= 0) {
-        perror("Ошибка создания сокета");
-    }
+    int ipv = 0;
 
     char ipaddr[40];
     scanf("%s", ipaddr);
 
     struct sockaddr_in server;
     server.sin_family = AF_INET;
-    server.sin_port = htons(PING_PORT);
-    if (inet_pton(AF_INET, ipaddr, &(server.sin_addr.s_addr)) <= 0) {
-        perror("Что-то не так с IP адресом.");
-        printf("Код ошибки: %d", errno);
+    server.sin_port = 0;
+
+    struct sockaddr_in6 server6 = {0};
+    server6.sin6_family = AF_INET6;
+    server6.sin6_port = 0;
+
+    //int socket_fd = socket(ipv, SOCK_RAW, IPPROTO_ICMP);
+    int socket_fd;
+
+    if (inet_pton(AF_INET6, ipaddr, &(server6.sin6_addr.s6_addr)) == 1) {
+        ipv = AF_INET6;
+        socket_fd = socket(ipv, SOCK_RAW, IPPROTO_ICMPV6);
+    }
+    else if (inet_pton(AF_INET, ipaddr, &(server.sin_addr.s_addr)) == 1) {
+        ipv = AF_INET;
+        socket_fd = socket(ipv, SOCK_RAW, IPPROTO_ICMP);
+    }
+    else {
+        puts("Что то не так с IP адресом");
+        return 0;
+    }
+
+    if (socket_fd <= 0) {
+        perror("Ошибка создания сокета");
     }
 
     char payload[] = "HELLO";
     int payload_size = sizeof(payload);
-
 
     int packet_size = sizeof(ICMP_HEADER) + payload_size;
     char packet[packet_size];
@@ -58,18 +72,23 @@ int main() {
     icmp->code = 0;
     icmp->checksum = 0;
     icmp->id = htons(1234);
-    icmp->sequence = htons(1);
+    icmp->sequence = htons(1); //sequnce должен меняться на 1 после каждого отправленого пакета
 
     memcpy(packet + sizeof(*icmp), payload, payload_size);
 
     icmp->checksum = checksum(packet, packet_size);
 
     printf("\nPING %s\n", ipaddr);
-    gettimeofday(&st_time, NULL);
-    sendto(socket_fd, packet, packet_size, 0, (struct sockaddr*)&server, sizeof(server));
 
     while(1) {
-        struct sockaddr_in reply_addr;
+        gettimeofday(&st_time, NULL);
+        if (ipv == AF_INET) {
+            sendto(socket_fd, packet, packet_size, 0, (struct sockaddr*)&server, sizeof(server));
+        } else if (ipv == AF_INET6) {
+            sendto(socket_fd, packet, packet_size, 0, (struct sockaddr*)&server6, sizeof(server6));
+        }
+
+        struct sockaddr_storage reply_addr;
         socklen_t addr_size = sizeof(reply_addr);
 
         char buffer[256];
@@ -87,7 +106,17 @@ int main() {
 
         ICMP_HEADER* reply_icmp = (ICMP_HEADER*)(buffer + 20);
 
-        char* reply_paddr = inet_ntoa(reply_addr.sin_addr);
+        char reply_paddr[INET6_ADDRSTRLEN];
+        if (reply_addr.ss_family == AF_INET) {
+            addr = (struct sockaddr_in*)&reply_addr;
+            inet_ntop(AF_INET, &(addr->sin_addr), reply_paddr, INET6_ADDRSTRLEN);
+        } else if(reply_addr.ss_family == AF_INET6) {
+            addr6 = (struct sockaddr_in6*)&reply_addr;
+            inet_ntop(AF_INET6, &(addr6->sin6_addr), reply_paddr, INET6_ADDRSTRLEN);
+        }
+
+
+        //char* reply_paddr = inet_ntoa(addr.sin_addr);
 
         switch(reply_icmp->type) {
             case ICMP_ECHOREPLY: {
@@ -107,7 +136,7 @@ int main() {
                         printf("%d bytes from %s : Destination Unreachable\n", (int)bytes, reply_paddr);
                 }
         }
-        break;
+        sleep(2);
 
     }
 
